@@ -1,0 +1,9 @@
+Package {
+    name: "testdata_cli"
+    version: "0.1.0"
+    entry: "testdata_cli.main"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "testdata" }
+    ]
+}
