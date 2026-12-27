@@ -5,7 +5,8 @@ namespace testdata
 /// The whole state is one `u64`, and every step is fixed 64-bit integer arithmetic, so a
 /// seed gives the same sequence on every run and platform. It never reads the clock or
 /// system randomness. SplitMix64 is fast and statistically sound for test data, but it is
-/// not a cryptographic generator: do not use it for secrets.
+/// not a cryptographic generator: do not use it for secrets. `Rng` is move-only on purpose: a
+/// silent copy would fork the stream and repeat values.
 pub struct Rng {
     priv state: u64
 }
@@ -28,8 +29,10 @@ pub fn Rng.from_text(seed: str) -> Rng {
 /// in a `u64` is that integer (so `"42"` and `42` agree), and anything else is hashed as text.
 pub fn Rng.from_seed(seed: str) -> Rng {
     if is_digits(seed) {
+        // Digits that overflow u64 are hashed as text instead.
         let n = std.num.parse_u64(seed) catch {
-            _ => return Rng.from_text(seed),
+            std.Overflow { .. } => return Rng.from_text(seed),
+            Malformed { .. } => return Rng.from_text(seed),
         }
         return Rng.from_u64(n)
     }
