@@ -1,0 +1,194 @@
+namespace testdata
+
+// Value generators. Each one takes the generator by `mut` and draws from it, so one `Rng`
+// yields a reproducible stream of values: the same seed and the same calls give the same
+// results. Locale: US English names and US-style addresses only in v1.
+
+/// A street address in US format.
+@derive(Eq)
+pub struct Address {
+    /// House number and street, such as `"482 Maple Ave"`.
+    pub street: str
+    pub city: str
+    /// USPS two-letter state code.
+    pub state: str
+    /// Five-digit ZIP-style code.
+    pub postal_code: str
+}
+
+/// A generated person with contact details and a date of birth.
+@derive(Eq)
+pub struct Person {
+    pub first_name: str
+    pub last_name: str
+    pub email: str
+    pub phone: str
+    pub address: Address
+    pub birth_date: Date
+}
+
+/// The range a person's date of birth is drawn from.
+@derive(Copy)
+pub struct PersonOptions {
+    pub birth_from: Date = Date { year: 1950, month: 1, day: 1 }
+    pub birth_to: Date = Date { year: 2005, month: 12, day: 31 }
+}
+
+/// A given name.
+pub fn first_name(mut r: Rng) -> str {
+    r.pick(data.FIRST_NAMES)
+}
+
+/// A family name.
+pub fn last_name(mut r: Rng) -> str {
+    r.pick(data.LAST_NAMES)
+}
+
+/// A given name and a family name, separated by a space.
+pub fn full_name(mut r: Rng) -> str {
+    let first = first_name(mut r)
+    let last = last_name(mut r)
+    "$first $last"
+}
+
+/// An email address at example.com, example.org or example.net, for a random name.
+pub fn email(mut r: Rng) -> str {
+    let first = first_name(mut r)
+    let last = last_name(mut r)
+    email_for(mut r, first, last)
+}
+
+/// An email address for the given name, at a reserved example domain. The local part is the
+/// lowercased name with anything but ASCII letters and digits dropped, in one of a few
+/// shapes (`ana.lee`, `ana_lee42`, `alee`).
+pub fn email_for(mut r: Rng, first: str, last: str) -> str {
+    let f = local_part(first)
+    let l = local_part(last)
+    let domain = r.pick(data.EMAIL_DOMAINS)
+    let shape = r.below(4)
+    let user = match shape {
+        0 => "$f.$l",
+        1 => "${f}_$l${r.between(1, 99)}",
+        2 => "${f[0..1]}$l",
+        _ => "$f.$l${r.between(1, 999)}",
+    }
+    "$user@$domain"
+}
+
+/// A phone number in the 555-0100 to 555-0199 range, which the North American Numbering Plan
+/// reserves for fiction, so it never rings a real line. Format: `(AAA) 555-01NN`.
+pub fn phone(mut r: Rng) -> str {
+    // Area codes: first digit 2-9, and never N11 (service codes such as 911).
+    let area = r.between(200, 999)
+    if area % 100 == 11 {
+        area += 1
+    }
+    let line = r.below(100)
+    let tail = if line < 10 { "0$line" } else { "$line" }
+    "($area) 555-01$tail"
+}
+
+/// A house number and street, such as `"482 Maple Ave"`.
+pub fn street(mut r: Rng) -> str {
+    let number = r.between(1, 9999)
+    let name = r.pick(data.STREET_NAMES)
+    let suffix = r.pick(data.STREET_SUFFIXES)
+    "$number $name $suffix"
+}
+
+/// A made-up city name, such as `"Cedarbrook"`.
+pub fn city(mut r: Rng) -> str {
+    let a = r.pick(data.CITY_PREFIXES)
+    let b = r.pick(data.CITY_SUFFIXES)
+    "$a$b"
+}
+
+/// A USPS two-letter state code.
+pub fn state(mut r: Rng) -> str {
+    r.pick(data.STATES)
+}
+
+/// A five-digit ZIP-style postal code from 01001 to 99950.
+pub fn postal_code(mut r: Rng) -> str {
+    let n = r.between(1001, 99950)
+    if n < 10000 { "0$n" } else { "$n" }
+}
+
+/// A full US-style address.
+pub fn address(mut r: Rng) -> Address {
+    let street = street(mut r)
+    let city = city(mut r)
+    let state = state(mut r)
+    let postal_code = postal_code(mut r)
+    Address { street, city, state, postal_code }
+}
+
+/// The address on one line: `"482 Maple Ave, Cedarbrook, OR 97123"`.
+pub fn Address.to_str(a: Address) -> str {
+    "${a.street}, ${a.city}, ${a.state} ${a.postal_code}"
+}
+
+/// A made-up company name, such as `"Cobalt Robotics LLC"` or `"Chen, Patel & Ross"`.
+pub fn company(mut r: Rng) -> str {
+    let shape = r.below(3)
+    match shape {
+        0 => {
+            let word = r.pick(data.COMPANY_WORDS)
+            let industry = r.pick(data.COMPANY_INDUSTRIES)
+            let suffix = r.pick(data.COMPANY_SUFFIXES)
+            "$word $industry $suffix"
+        }
+        1 => {
+            let word = r.pick(data.COMPANY_WORDS)
+            let industry = r.pick(data.COMPANY_INDUSTRIES)
+            "$word $industry"
+        }
+        _ => {
+            let a = last_name(mut r)
+            let b = last_name(mut r)
+            let c = last_name(mut r)
+            "$a, $b & $c"
+        }
+    }
+}
+
+/// A date from `from` through `to`, inclusive. Traps when `from` is after `to`.
+pub fn date(mut r: Rng, from: Date, to: Date) -> Date {
+    date_between(mut r, from, to)
+}
+
+/// A person whose email matches their name.
+pub fn person(mut r: Rng, options: PersonOptions) -> Person {
+    let first_name = first_name(mut r)
+    let last_name = last_name(mut r)
+    let email = email_for(mut r, first_name, last_name)
+    let phone = phone(mut r)
+    let address = address(mut r)
+    let birth_date = date_between(mut r, options.birth_from, options.birth_to)
+    Person { first_name, last_name, email, phone, address, birth_date }
+}
+
+/// `count` people drawn in order from one generator seeded with `seed` (see
+/// `Rng.from_seed`), so the first person equals `person(Rng.from_seed(seed), options)`.
+pub fn people(seed: str, count: u64, options: PersonOptions) -> Vec<Person> {
+    let r = Rng.from_seed(seed)
+    let out = Vec.with_capacity<Person>(count)
+    for _ in 0..count {
+        out.push(person(mut r, options))
+    }
+    out
+}
+
+/// `s` lowercased, keeping only ASCII letters and digits.
+priv fn local_part(s: str) -> str {
+    let lower = std.text.ascii_lower_str(s)
+    let out = std.bytes.Bytes.new()
+    for i in 0..lower.len() {
+        let c = lower.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            out.push_byte(c)
+        }
+    }
+    let text = out.to_str() ?? ""
+    if text.is_empty() { "user" } else { text }
+}

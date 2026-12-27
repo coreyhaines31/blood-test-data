@@ -1,0 +1,96 @@
+namespace testdata_cli
+
+priv fn expect_usage_error(args: Vec<str>, says: str) -> bool {
+    let o = run(args)
+    o.code == 2 && o.stdout.is_empty() && o.stderr.contains(says)
+}
+
+test "help and version exit 0" {
+    let h = run(["--help"])
+    assert h.code == 0 && h.stdout.contains("Usage: testdata <kind>") && h.stderr.is_empty()
+    assert run(["person", "-h"]).code == 0
+    assert run(["help"]).stdout == USAGE
+    assert run(["--version"]).stdout == "testdata 0.1.0\n"
+}
+
+test "bad input exits 2 with a message on stderr" {
+    assert expect_usage_error([], "missing kind")
+    assert expect_usage_error(["robot"], "unknown kind 'robot'")
+    assert expect_usage_error(["email", "extra"], "unexpected argument 'extra'")
+    assert expect_usage_error(["email", "--colour"], "unknown option '--colour'")
+    assert expect_usage_error(["email", "--seed"], "--seed needs a value")
+    assert expect_usage_error(["email", "--seed="], "--seed must not be empty")
+    assert expect_usage_error(["people", "--count", "-3"], "--count must be a whole number")
+    assert expect_usage_error(["people", "--count", "ten"], "--count must be a whole number")
+    assert expect_usage_error(["people", "--count", "100001"], "at most 100000")
+    assert expect_usage_error(["email", "--format", "xml"], "--format must be text, json or csv")
+    assert expect_usage_error(["date", "--from", "2020-02-30"], "day is out of range")
+    assert expect_usage_error(["date", "--to", "12/31/2026"], "expected YYYY-MM-DD")
+    assert expect_usage_error(["date", "--from", "2026-01-02", "--to", "2026-01-01"], "is after")
+    assert expect_usage_error(["person", "--from", "2010-01-01", "--to", "2000-01-01"], "is after")
+    assert expect_usage_error(["email", "--from", "2020-01-01"], "apply only to date")
+    assert expect_usage_error(["email", "--json=yes"], "--json takes no value")
+}
+
+test "the same seed prints the same output and different seeds differ" {
+    let a = run(["people", "--seed", "42", "--count", "5", "--format", "csv"])
+    let b = run(["people", "--count=5", "--format=csv", "--seed=42"])
+    assert a.code == 0 && a.stdout == b.stdout
+    let c = run(["people", "--seed", "43", "--count", "5", "--format", "csv"])
+    assert a.stdout != c.stdout
+    assert run(["email", "--seed", "demo"]).stdout == run(["email", "--seed", "demo"]).stdout
+    assert run(["email", "--seed", "demo"]).stdout != run(["email", "--seed", "demo2"]).stdout
+    // Without --seed the seed is 0.
+    assert run(["name"]).stdout == run(["name", "--seed", "0"]).stdout
+}
+
+test "person is the first record of people with the same seed" {
+    let one = run(["person", "--seed", "42", "--format", "csv"]).stdout.lines()
+    let many = run(["people", "--seed", "42", "--count", "3", "--format", "csv"]).stdout.lines()
+    assert one.len() == 2 && many.len() == 4
+    assert one[0] == many[0] && one[1] == many[1]
+    assert one[0] == "first_name,last_name,full_name,email,phone,street,city,state,postal_code,birth_date"
+}
+
+test "count sets how many values print" {
+    assert run(["people", "--seed", "1"]).stdout.split("\n\n").len() == 10
+    assert run(["city", "--count", "7"]).stdout.lines().len() == 7
+    assert run(["city", "--count", "0"]).stdout == ""
+    assert run(["city", "--count", "0", "--json"]).stdout == "[]\n"
+    assert run(["email", "--count", "3", "--format", "csv"]).stdout.lines().len() == 4
+}
+
+test "json output is an object for one value and an array with --count" {
+    let one = run(["email", "--seed", "demo", "--json"]).stdout
+    assert one.starts_with("{\"email\": \"") && one.ends_with("\"}\n")
+    let list = run(["postal-code", "--count", "2", "--json"]).stdout
+    assert list.starts_with("[\n  {\"postal_code\": ") && list.ends_with("}\n]\n")
+    let p = run(["person", "--seed", "42", "--json"]).stdout
+    assert p.starts_with("{\"first_name\": ") && p.contains("\"birth_date\": ")
+    assert run(["people", "--count", "1", "--json"]).stdout.starts_with("[\n")
+}
+
+test "date respects from and to" {
+    let out = run(["date", "--seed", "7", "--count", "200", "--from", "2024-12-30", "--to", "2025-01-01"]).stdout
+    for line in out.lines() {
+        assert line == "2024-12-30" || line == "2024-12-31" || line == "2025-01-01"
+    }
+    let d = run(["date", "--seed", "7", "--from", "2020-01-01", "--to", "2026-12-31"]).stdout.trim()
+    assert d >= "2020-01-01" && d <= "2026-12-31" && d.len() == 10
+    let dob = run(["people", "--count", "30", "--from", "1999-01-01", "--to", "1999-01-31", "--format", "csv"]).stdout
+    let rows = dob.lines()
+    for i in 1..rows.len() {
+        assert rows[i].ends_with(",1999-01-31") || rows[i].contains(",1999-01-")
+    }
+}
+
+test "every value kind prints one line" {
+    let kinds: Vec<str> = ["first-name", "last-name", "name", "email", "phone", "street", "city", "state", "postal-code", "address", "company", "date"]
+    for k in kinds {
+        let o = run([k.clone(), "--seed", "3"])
+        assert o.code == 0
+        assert o.stdout.lines().len() == 1
+        let csv = run([k.clone(), "--format", "csv"]).stdout.lines()
+        assert csv[0] == k.replace("-", "_")
+    }
+}

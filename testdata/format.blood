@@ -1,0 +1,167 @@
+namespace testdata
+
+/// How to print generated values.
+@derive(Copy, Eq)
+pub enum Format {
+    /// One value per line, or `field: value` lines for records, with a blank line between.
+    Text
+    /// A JSON object for one record, or an array of objects.
+    Json
+    /// A header row, then one row per record (RFC 4180 quoting, CRLF-free `\n` line ends).
+    Csv
+}
+
+/// A format name that is not `text`, `json` or `csv`.
+pub struct BadFormat {
+    pub text: str
+}
+
+/// Parses `text`, `json` or `csv`.
+pub fn Format.parse(s: str) -> Format fails { BadFormat } {
+    match s {
+        "text" => .Text,
+        "json" => .Json,
+        "csv" => .Csv,
+        _ => fail BadFormat { text: s.clone() },
+    }
+}
+
+/// One named field of a record. All values are text so every format can print them the same.
+pub struct Field {
+    pub name: str
+    pub value: str
+}
+
+/// An ordered list of fields: one generated person, or one generated value.
+pub struct Record {
+    pub fields: Vec<Field>
+}
+
+/// A record with one field.
+pub fn Record.single(name: str, value: str) -> Record {
+    Record { fields: [Field { name: name.clone(), value: value.clone() }] }
+}
+
+/// A person as a flat record, with the address split into columns.
+pub fn Person.to_record(p: Person) -> Record {
+    let fields: Vec<Field> = []
+    fields.push(Field { name: "first_name", value: p.first_name.clone() })
+    fields.push(Field { name: "last_name", value: p.last_name.clone() })
+    fields.push(Field { name: "full_name", value: "${p.first_name} ${p.last_name}" })
+    fields.push(Field { name: "email", value: p.email.clone() })
+    fields.push(Field { name: "phone", value: p.phone.clone() })
+    fields.push(Field { name: "street", value: p.address.street.clone() })
+    fields.push(Field { name: "city", value: p.address.city.clone() })
+    fields.push(Field { name: "state", value: p.address.state.clone() })
+    fields.push(Field { name: "postal_code", value: p.address.postal_code.clone() })
+    fields.push(Field { name: "birth_date", value: p.birth_date.to_str() })
+    Record { fields }
+}
+
+/// Renders `records` in `format`. `as_list` asks for a list even for one record: a JSON array
+/// instead of one object. Text and CSV look the same either way. Every output ends with `\n`.
+pub fn render(records: Vec<Record>, format: Format, as_list: bool) -> str {
+    match format {
+        .Text => render_text(records),
+        .Json => render_json(records, as_list),
+        .Csv => render_csv(records),
+    }
+}
+
+/// `s` as one CSV field: quoted when it holds a comma, a quote, CR or LF, with each quote
+/// doubled (RFC 4180).
+pub fn csv_field(s: str) -> str {
+    if !(s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
+        return s.clone()
+    }
+    let out = "\""
+    out.push(s.replace("\"", "\"\""))
+    out.push("\"")
+    out
+}
+
+/// `s` as a JSON string literal, quotes included.
+pub fn json_string(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+priv fn render_text(records: Vec<Record>) -> str {
+    let out = ""
+    for i in 0..records.len() {
+        let rec = records[i]
+        if rec.fields.len() == 1 {
+            out.push(rec.fields[0].value)
+            out.push("\n")
+            continue
+        }
+        if i > 0 {
+            out.push("\n")
+        }
+        for f in rec.fields {
+            out.push("${f.name}: ${f.value}\n")
+        }
+    }
+    out
+}
+
+priv fn render_json(records: Vec<Record>, as_list: bool) -> str {
+    let list = as_list || records.len() != 1
+    let out = ""
+    if list {
+        out.push("[")
+    }
+    for i in 0..records.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        if list {
+            out.push("\n  ")
+        }
+        out.push("{")
+        let fields = records[i].fields
+        for j in 0..fields.len() {
+            if j > 0 {
+                out.push(", ")
+            }
+            out.push(json_string(fields[j].name))
+            out.push(": ")
+            out.push(json_string(fields[j].value))
+        }
+        out.push("}")
+    }
+    if list {
+        if records.len() > 0 {
+            out.push("\n")
+        }
+        out.push("]")
+    }
+    out.push("\n")
+    out
+}
+
+priv fn render_csv(records: Vec<Record>) -> str {
+    let out = ""
+    if records.is_empty() {
+        return out
+    }
+    let header = records[0].fields
+    for j in 0..header.len() {
+        if j > 0 {
+            out.push(",")
+        }
+        out.push(csv_field(header[j].name))
+    }
+    out.push("\n")
+    for rec in records {
+        for j in 0..rec.fields.len() {
+            if j > 0 {
+                out.push(",")
+            }
+            out.push(csv_field(rec.fields[j].value))
+        }
+        out.push("\n")
+    }
+    out
+}

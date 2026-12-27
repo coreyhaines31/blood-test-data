@@ -1,0 +1,159 @@
+namespace testdata
+
+priv fn sample(seed: str) -> str {
+    let r = Rng.from_seed(seed)
+    let out = ""
+    for _ in 0..20 {
+        out.push(full_name(mut r))
+        out.push("|")
+        out.push(email(mut r))
+        out.push("|")
+        out.push(address(mut r).to_str())
+        out.push("|")
+        out.push(phone(mut r))
+        out.push("|")
+        out.push(company(mut r))
+        out.push("\n")
+    }
+    out
+}
+
+test "the same seed gives the same values and different seeds differ" {
+    assert sample("42") == sample("42")
+    assert sample("demo") == sample("demo")
+    assert sample("42") != sample("43")
+    assert sample("42") != sample("demo")
+    let a = people("7", 5, PersonOptions {})
+    let b = people("7", 5, PersonOptions {})
+    assert a == b
+    let c = people("8", 5, PersonOptions {})
+    assert a != c
+}
+
+test "people are drawn in sequence so the first matches a single person" {
+    let many = people("42", 3, PersonOptions {})
+    assert many.len() == 3
+    let r = Rng.from_seed("42")
+    let one = person(mut r, PersonOptions {})
+    assert many[0] == one
+    assert many[0] != many[1]
+    assert people("42", 0, PersonOptions {}).len() == 0
+}
+
+test "emails use only reserved example domains and match the person" {
+    let r = Rng.from_u64(11)
+    for _ in 0..500 {
+        let e = email(mut r)
+        let ok = e.ends_with("@example.com") || e.ends_with("@example.org") || e.ends_with("@example.net")
+        assert ok
+        assert !e.contains(" ") && !e.contains("'")
+        assert !e.starts_with("@") && !e.starts_with(".")
+    }
+    let o = email_for(mut r, "Liam", "O'Connor")
+    assert o.contains("oconnor") || o.contains("loconnor")
+    for p in people("emails", 50, PersonOptions {}) {
+        let local = std.text.ascii_lower_str(p.last_name).replace("'", "")
+        assert p.email.contains(local)
+    }
+}
+
+test "phone numbers stay in the fictional 555-01NN range" {
+    let r = Rng.from_u64(5)
+    for _ in 0..500 {
+        let p = phone(mut r)
+        assert p.len() == 14
+        assert p.byte(0) == '(' && p.byte(4) == ')'
+        assert p[5..12] == " 555-01"
+        assert p.byte(1) >= '2'
+        assert p[2..4] != "11"
+    }
+}
+
+test "postal codes, states and streets have the expected shape" {
+    let r = Rng.from_u64(9)
+    for _ in 0..300 {
+        let a = address(mut r)
+        assert a.postal_code.len() == 5
+        assert a.state.len() == 2
+        assert std.num.parse_u64(a.postal_code)? >= 1001
+        assert a.street.contains(" ")
+        assert !a.city.is_empty()
+    }
+}
+
+test "birth dates respect the requested range" {
+    let options = PersonOptions { birth_from: Date.parse("1990-06-01")?, birth_to: Date.parse("1990-06-03")? }
+    for p in people("dob", 200, options) {
+        let s = p.birth_date.to_str()
+        assert s == "1990-06-01" || s == "1990-06-02" || s == "1990-06-03"
+    }
+    let r = Rng.from_u64(1)
+    let d = date(mut r, Date.parse("2024-02-29")?, Date.parse("2024-02-29")?)
+    assert d.to_str() == "2024-02-29"
+}
+
+test "some company names contain commas so CSV must quote them" {
+    let r = Rng.from_u64(2)
+    let saw_comma = false
+    for _ in 0..100 {
+        let c = company(mut r)
+        assert !c.is_empty()
+        if c.contains(",") {
+            saw_comma = true
+            assert csv_field(c).starts_with("\"")
+        }
+    }
+    assert saw_comma
+}
+
+test "CSV fields are quoted and escaped per RFC 4180" {
+    assert csv_field("plain") == "plain"
+    assert csv_field("") == ""
+    assert csv_field("a,b") == "\"a,b\""
+    assert csv_field("say \"hi\"") == "\"say \"\"hi\"\"\""
+    assert csv_field("two\nlines") == "\"two\nlines\""
+    assert csv_field("cr\rhere") == "\"cr\rhere\""
+    let recs: Vec<Record> = [
+        Record { fields: [Field { name: "name", value: "Ana" }, Field { name: "company", value: "Lee, Kim & Co" }] }
+        Record { fields: [Field { name: "name", value: "Bo \"B\"" }, Field { name: "company", value: "Acme" }] }
+    ]
+    assert render(recs, .Csv, true) == "name,company\nAna,\"Lee, Kim & Co\"\n\"Bo \"\"B\"\"\",Acme\n"
+}
+
+test "JSON output is an object for one record and an array for a list" {
+    let one: Vec<Record> = [Record.single("email", "a\"b@example.com")]
+    assert render(one, .Json, false) == "{\"email\": \"a\\\"b@example.com\"}\n"
+    let one_again: Vec<Record> = [Record.single("email", "x@example.org")]
+    assert render(one_again, .Json, true) == "[\n  {\"email\": \"x@example.org\"}\n]\n"
+    let none: Vec<Record> = []
+    assert render(none, .Json, true) == "[]\n"
+    assert json_string("tab\there") == "\"tab\\there\""
+}
+
+test "text output prints values or field lines" {
+    let vals: Vec<Record> = [Record.single("city", "Oakdale"), Record.single("city", "Ironwood")]
+    assert render(vals, .Text, true) == "Oakdale\nIronwood\n"
+    let p = people("42", 1, PersonOptions {})
+    let text = render([p[0].to_record()], .Text, false)
+    assert text.starts_with("first_name: ${p[0].first_name}\n")
+    assert text.contains("\nbirth_date: ${p[0].birth_date.to_str()}\n")
+    assert text.lines().len() == 10
+}
+
+test "person records carry every field in a fixed order" {
+    let p = people("fields", 1, PersonOptions {})
+    let rec = p[0].to_record()
+    let names: Vec<str> = []
+    for f in rec.fields {
+        names.push(f.name.clone())
+    }
+    assert std.text.join(names, ",") == "first_name,last_name,full_name,email,phone,street,city,state,postal_code,birth_date"
+}
+
+test "format names parse and unknown ones fail" {
+    assert Format.parse("csv")? == .Csv
+    assert Format.parse("json")? == .Json
+    assert Format.parse("text")? == .Text
+    assert (try Format.parse("xml")).is_err()
+    assert (try Format.parse("JSON")).is_err()
+}

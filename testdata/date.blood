@@ -1,0 +1,133 @@
+namespace testdata
+
+/// A calendar date in the proleptic Gregorian calendar, years 1 through 9999.
+@derive(Copy, Eq)
+pub struct Date {
+    pub year: u64
+    pub month: u64
+    pub day: u64
+}
+
+/// Text that is not a valid `YYYY-MM-DD` date, with the reason.
+pub struct BadDate {
+    pub text: str
+    pub reason: str
+}
+
+/// Whether `year` is a Gregorian leap year.
+pub fn is_leap_year(year: u64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// The number of days in `month` (1 to 12) of `year`.
+pub fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// A date from its parts, failing when the parts do not name a real day.
+pub fn Date.new(year: u64, month: u64, day: u64) -> Date fails { BadDate } {
+    let text = "${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}"
+    if year < 1 || year > 9999 {
+        fail BadDate { text, reason: "year must be 1 to 9999" }
+    }
+    if month < 1 || month > 12 {
+        fail BadDate { text, reason: "month must be 01 to 12" }
+    }
+    if day < 1 || day > days_in_month(year, month) {
+        fail BadDate { text, reason: "day is out of range for the month" }
+    }
+    Date { year, month, day }
+}
+
+/// Parses `YYYY-MM-DD` (exactly four, two and two digits).
+pub fn Date.parse(s: str) -> Date fails { BadDate } {
+    if s.len() != 10 || s.byte(4) != '-' || s.byte(7) != '-' {
+        fail BadDate { text: s.clone(), reason: "expected YYYY-MM-DD" }
+    }
+    let year = digits_at(s, 0, 4)
+    let month = digits_at(s, 5, 2)
+    let day = digits_at(s, 8, 2)
+    let .Some(y) = year else {
+        fail BadDate { text: s.clone(), reason: "expected YYYY-MM-DD" }
+    }
+    let .Some(m) = month else {
+        fail BadDate { text: s.clone(), reason: "expected YYYY-MM-DD" }
+    }
+    let .Some(d) = day else {
+        fail BadDate { text: s.clone(), reason: "expected YYYY-MM-DD" }
+    }
+    Date.new(y, m, d)?
+}
+
+/// The date as `YYYY-MM-DD`.
+pub fn Date.to_str(d: Date) -> str {
+    "${pad(d.year, 4)}-${pad(d.month, 2)}-${pad(d.day, 2)}"
+}
+
+/// Days since 1970-01-01 (negative before it), by Howard Hinnant's `days_from_civil`.
+pub fn Date.to_days(d: Date) -> i64 {
+    let m = d.month.to_i64()
+    let y = d.year.to_i64()
+    if m <= 2 {
+        y -= 1
+    }
+    // y >= 0 for years 1..9999, so the era division needs no negative adjustment.
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d.day.to_i64() - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// The date `days` after 1970-01-01, by Howard Hinnant's `civil_from_days`. The caller keeps
+/// `days` within years 1 to 9999.
+pub fn Date.from_days(days: i64) -> Date {
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    Date { year: year.to_u64(), month: month.to_u64(), day: day.to_u64() }
+}
+
+/// A date chosen uniformly from `from` through `to`, inclusive. Traps when `from` is after `to`.
+pub fn date_between(mut r: Rng, from: Date, to: Date) -> Date {
+    let lo = from.to_days()
+    let hi = to.to_days()
+    assert lo <= hi
+    let span = (hi - lo).to_u64()
+    Date.from_days(lo + r.below(span + 1).to_i64())
+}
+
+/// `n` in decimal, left-padded with zeros to `width` digits.
+priv fn pad(n: u64, width: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for _ in s.len()..width {
+        out.push("0")
+    }
+    out.push(s)
+    out
+}
+
+/// The `width` ASCII digits starting at `at`, or `.None` if any byte is not a digit.
+priv fn digits_at(s: str, at: u64, width: u64) -> Option<u64> {
+    let n: u64 = 0
+    for i in at..(at + width) {
+        let c = s.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}

@@ -1,0 +1,251 @@
+namespace testdata_cli
+
+// `testdata`: the command-line front end for the testdata library. `run` does all the work
+// and returns what to print and the exit status, so tests call it directly.
+
+pub const VERSION: str = "0.1.0"
+
+pub const USAGE: str = """
+    testdata: seeded fake test data (names, emails, addresses, phones, companies, dates)
+
+    Usage: testdata <kind> [options]
+
+    Kinds:
+      person        one person record (name, email, phone, address, birth date)
+      people        several person records (default --count 10)
+      first-name    a given name
+      last-name     a family name
+      name          a given name and a family name
+      email         an email address at example.com, example.org or example.net
+      phone         a phone number in the fictional 555-0100 to 555-0199 range
+      street        a house number and street
+      city          a made-up city name
+      state         a US state code
+      postal-code   a five-digit ZIP-style code
+      address       a full US-style address
+      company       a made-up company name
+      date          a date between --from and --to
+
+    Options:
+      --seed <S>      integer or text seed (default 0); the same seed gives the same output
+      --count <N>     how many values or records, 0 to 100000
+      --format <F>    text (default), json, or csv
+      --json          same as --format json
+      --from <DATE>   earliest date, YYYY-MM-DD (date: 2000-01-01, birth dates: 1950-01-01)
+      --to <DATE>     latest date, YYYY-MM-DD (date: 2026-12-31, birth dates: 2005-12-31)
+      -h, --help      show this help
+      --version       show the version
+
+    Exit status: 0 on success, 2 on bad input.
+    """
+
+pub const MAX_COUNT: u64 = 100000
+
+/// What a run prints and its exit status.
+pub struct Outcome {
+    pub stdout: str
+    pub stderr: str
+    pub code: u8
+}
+
+/// Bad command-line input, with the message to print.
+pub struct Usage {
+    pub message: str
+}
+
+/// The parsed command line.
+priv struct Request {
+    kind: str
+    seed: str = "0"
+    count: Option<u64> = .None
+    format: testdata.Format = .Text
+    from: Option<testdata.Date> = .None
+    to: Option<testdata.Date> = .None
+}
+
+/// Runs the CLI on `args` (without the program name).
+pub fn run(args: Vec<str>) -> Outcome {
+    if args.is_empty() {
+        return Outcome { stdout: "", stderr: "testdata: missing kind\n\n$USAGE", code: 2 }
+    }
+    for a in args {
+        if a == "-h" || a == "--help" || a == "help" {
+            return Outcome { stdout: USAGE, stderr: "", code: 0 }
+        }
+        if a == "--version" {
+            return Outcome { stdout: "testdata $VERSION\n", stderr: "", code: 0 }
+        }
+    }
+    let out = generate(args) catch {
+        Usage { message } => return Outcome {
+            stdout: "",
+            stderr: "testdata: $message\nRun 'testdata --help' for usage.\n",
+            code: 2,
+        },
+    }
+    Outcome { stdout: out, stderr: "", code: 0 }
+}
+
+priv fn generate(args: Vec<str>) -> str fails { Usage } {
+    let req = parse(args)?
+    let is_people = req.kind == "people"
+    let is_person = is_people || req.kind == "person"
+    let count = req.count ?? if is_people { 10 } else { 1 }
+    let as_list = is_people || req.count.is_some()
+    let r = testdata.Rng.from_seed(req.seed)
+    let records: Vec<testdata.Record> = []
+    if is_person {
+        let defaults = testdata.PersonOptions {}
+        let options = testdata.PersonOptions {
+            birth_from: req.from ?? defaults.birth_from,
+            birth_to: req.to ?? defaults.birth_to,
+        }
+        check_range(options.birth_from, options.birth_to)?
+        for _ in 0..count {
+            records.push(testdata.person(mut r, options).to_record())
+        }
+        return testdata.render(records, req.format, as_list)
+    }
+    let from = req.from ?? testdata.Date { year: 2000, month: 1, day: 1 }
+    let to = req.to ?? testdata.Date { year: 2026, month: 12, day: 31 }
+    if req.kind == "date" {
+        check_range(from, to)?
+    } else if req.from.is_some() || req.to.is_some() {
+        fail Usage { message: "--from and --to apply only to date, person and people" }
+    }
+    let field = req.kind.replace("-", "_")
+    for _ in 0..count {
+        let value = match req.kind {
+            "first-name" => testdata.first_name(mut r),
+            "last-name" => testdata.last_name(mut r),
+            "name" => testdata.full_name(mut r),
+            "email" => testdata.email(mut r),
+            "phone" => testdata.phone(mut r),
+            "street" => testdata.street(mut r),
+            "city" => testdata.city(mut r),
+            "state" => testdata.state(mut r),
+            "postal-code" => testdata.postal_code(mut r),
+            "address" => testdata.address(mut r).to_str(),
+            "company" => testdata.company(mut r),
+            _ => testdata.date(mut r, from, to).to_str(),
+        }
+        records.push(testdata.Record.single(field, value))
+    }
+    testdata.render(records, req.format, as_list)
+}
+
+priv fn check_range(from: testdata.Date, to: testdata.Date) -> () fails { Usage } {
+    if from.to_days() > to.to_days() {
+        fail Usage { message: "--from ${from.to_str()} is after --to ${to.to_str()}" }
+    }
+}
+
+priv fn is_kind(s: str) -> bool {
+    let kinds: Vec<str> = [
+        "person", "people", "first-name", "last-name", "name", "email", "phone", "street",
+        "city", "state", "postal-code", "address", "company", "date",
+    ]
+    kinds.contains(s)
+}
+
+/// Splits `--flag=value` into the flag and its value; `--flag` and `-x` have no value.
+priv fn split_flag(arg: str) -> (str, Option<str>) {
+    if !arg.starts_with("--") {
+        return (arg.clone(), .None)
+    }
+    let eq = arg.find("=") ?? 0
+    if eq == 0 {
+        return (arg.clone(), .None)
+    }
+    let name: str = arg[0..eq].clone()
+    let value: str = arg[(eq + 1)..].clone()
+    (name, .Some(value))
+}
+
+priv fn parse(args: Vec<str>) -> Request fails { Usage } {
+    let req = Request { kind: "" }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            if !req.kind.is_empty() {
+                fail Usage { message: "unexpected argument '$arg'" }
+            }
+            if !is_kind(arg) {
+                fail Usage { message: "unknown kind '$arg'" }
+            }
+            req.kind = arg
+            continue
+        }
+        let (name, inline) = split_flag(arg)
+        if name == "--json" {
+            if inline.is_some() {
+                fail Usage { message: "--json takes no value" }
+            }
+            req.format = .Json
+            continue
+        }
+        let known = name == "--seed" || name == "--count" || name == "--format" || name == "--from" || name == "--to"
+        if !known {
+            fail Usage { message: "unknown option '$name'" }
+        }
+        let value = if inline is .Some(v) {
+            v
+        } else {
+            if i >= args.len() {
+                fail Usage { message: "$name needs a value" }
+            }
+            let next = args[i].clone()
+            i += 1
+            next
+        }
+        if name == "--seed" {
+            if value.is_empty() {
+                fail Usage { message: "--seed must not be empty" }
+            }
+            req.seed = value
+        } else if name == "--count" {
+            let n = std.num.parse_u64(value) catch {
+                _ => fail Usage { message: "--count must be a whole number, got '$value'" },
+            }
+            if n > MAX_COUNT {
+                fail Usage { message: "--count must be at most $MAX_COUNT" }
+            }
+            req.count = .Some(n)
+        } else if name == "--format" {
+            req.format = testdata.Format.parse(value) catch {
+                testdata.BadFormat { .. } => fail Usage { message: "--format must be text, json or csv, got '$value'" },
+            }
+        } else {
+            let d = testdata.Date.parse(value) catch {
+                testdata.BadDate { text, reason } => fail Usage { message: "$name '$text': $reason" },
+            }
+            if name == "--from" {
+                req.from = .Some(d)
+            } else {
+                req.to = .Some(d)
+            }
+        }
+    }
+    if req.kind.is_empty() {
+        fail Usage { message: "missing kind" }
+    }
+    req
+}
+
+/// The program entry: runs on the process arguments and exits with the run's status.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let outcome = run(std.os.args())
+    try {
+        if !outcome.stdout.is_empty() {
+            std.sys.Stdio.write_out(outcome.stdout)?
+        }
+        if !outcome.stderr.is_empty() {
+            std.sys.Stdio.eprintln(outcome.stderr.trim())
+        }
+        outcome.code
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}
