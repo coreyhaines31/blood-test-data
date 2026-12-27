@@ -1,0 +1,101 @@
+namespace testdata
+
+/// A deterministic pseudo-random generator: SplitMix64 (Steele, Lea and Flood, 2014).
+///
+/// The whole state is one `u64`, and every step is fixed 64-bit integer arithmetic, so a
+/// seed gives the same sequence on every run and platform. It never reads the clock or
+/// system randomness. SplitMix64 is fast and statistically sound for test data, but it is
+/// not a cryptographic generator: do not use it for secrets.
+pub struct Rng {
+    priv state: u64
+}
+
+const GOLDEN_GAMMA: u64 = 0x9E3779B97F4A7C15
+const FNV_OFFSET: u64 = 0xCBF29CE484222325
+const FNV_PRIME: u64 = 0x100000001B3
+
+/// A generator seeded with an integer.
+pub fn Rng.from_u64(seed: u64) -> Rng {
+    Rng { state: seed }
+}
+
+/// A generator seeded with text: the seed is the FNV-1a 64-bit hash of its UTF-8 bytes.
+pub fn Rng.from_text(seed: str) -> Rng {
+    Rng { state: fnv1a(seed) }
+}
+
+/// A generator seeded the way the CLI reads `--seed`: text made only of ASCII digits that fits
+/// in a `u64` is that integer (so `"42"` and `42` agree), and anything else is hashed as text.
+pub fn Rng.from_seed(seed: str) -> Rng {
+    if is_digits(seed) {
+        let n = std.num.parse_u64(seed) catch {
+            _ => return Rng.from_text(seed),
+        }
+        return Rng.from_u64(n)
+    }
+    Rng.from_text(seed)
+}
+
+/// The next 64 random bits.
+@overflow(wrap)
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    r.state += GOLDEN_GAMMA
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+/// A uniform integer in `0..n`, without modulo bias (draws again when a value lands in the
+/// short tail of the 64-bit range). Traps when `n` is 0.
+@overflow(wrap)
+pub fn Rng.below(mut r: Rng, n: u64) -> u64 {
+    assert n > 0
+    // (2^64 - n) mod n: values below this would favor small results.
+    let threshold = (0 - n) % n
+    loop {
+        let x = r.next_u64()
+        if x >= threshold {
+            return x % n
+        }
+    }
+}
+
+/// A uniform integer in `lo..=hi`. Traps when `lo > hi`.
+pub fn Rng.between(mut r: Rng, lo: u64, hi: u64) -> u64 {
+    assert lo <= hi
+    let span = hi - lo
+    if span == std.u64.MAX {
+        return r.next_u64()
+    }
+    lo + r.below(span + 1)
+}
+
+/// One item of `xs`, chosen uniformly. Traps when `xs` is empty.
+pub fn Rng.pick(mut r: Rng, xs: [str]) -> str {
+    xs[r.below(xs.len())].clone()
+}
+
+/// The FNV-1a 64-bit hash of the UTF-8 bytes of `s`.
+@overflow(wrap)
+pub fn fnv1a(s: str) -> u64 {
+    let h = FNV_OFFSET
+    for i in 0..s.len() {
+        h ^= s.byte(i).to_u64()
+        h *= FNV_PRIME
+    }
+    h
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' {
+            return false
+        }
+    }
+    true
+}
